@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
-using NAudio.Wave.SampleProviders;
 
 namespace ChannelMixer;
 
@@ -14,7 +13,6 @@ internal sealed class AudioRoute : IDisposable
     private EventWaitHandle? framesReady;
     private Thread? captureThread;
     private WasapiOut? playback;
-    private VolumeSampleProvider? gain;
     private float peak;
     private string? error;
 
@@ -22,9 +20,8 @@ internal sealed class AudioRoute : IDisposable
     internal string OutputId { get; }
     internal string? Error => Volatile.Read(ref error);
     internal float ReadPeak() => Interlocked.Exchange(ref peak, 0f);
-    internal float Volume { set { if (gain is not null) gain.Volume = value; } }
 
-    internal AudioRoute(MMDeviceEnumerator devices, string inputId, string outputId, float volume)
+    internal AudioRoute(MMDeviceEnumerator devices, string inputId, string outputId)
     {
         InputId = inputId;
         OutputId = outputId;
@@ -48,10 +45,9 @@ internal sealed class AudioRoute : IDisposable
                 BufferDuration = TimeSpan.FromMilliseconds(240),
                 DiscardOnBufferOverflow = true
             };
-            gain = new VolumeSampleProvider(buffer.ToSampleProvider()) { Volume = volume };
             playback = new WasapiOut(output, AudioClientShareMode.Shared, true, 60);
-            playback.PlaybackStopped += (_, e) => ReportStop(e.Exception, "Se detuvo la salida.");
-            playback.Init(gain.ToWaveProvider());
+            playback.PlaybackStopped += (_, e) => ReportStop(e.Exception, "Output stopped.");
+            playback.Init(buffer);
             var reader = new Thread(() => Capture(capture, framesReady, buffer)) { IsBackground = true };
             reader.Start();
             captureThread = reader;
@@ -96,11 +92,11 @@ internal sealed class AudioRoute : IDisposable
                 }
             }
         }
-        catch (Exception e) { ReportStop(e, "Se detuvo la entrada."); }
+        catch (Exception e) { ReportStop(e, "Input stopped."); }
         finally
         {
             try { client.Stop(); }
-            catch (Exception e) { ReportStop(e, "Se detuvo la entrada."); }
+            catch (Exception e) { ReportStop(e, "Input stopped."); }
         }
     }
 

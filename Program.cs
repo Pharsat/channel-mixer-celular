@@ -2,14 +2,18 @@ using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using System.Runtime.InteropServices;
+using Windows.Devices.Enumeration;
+using Windows.Media.Audio;
 
 namespace ChannelMixer;
 
 internal static class Program
 {
-    internal const string Title = "Channel Mixer - Celular";
+    internal const string Title = "Channel Mixer";
+    internal const string SettingsKey = @"Software\ChannelMixerCelular";
     private const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string StartupName = "ChannelMixerCelular";
+    internal static string Version => Application.ProductVersion;
     internal static string StartupCommand => $"\"{Environment.ProcessPath}\" --tray";
     internal static bool StartsAtLogin
     {
@@ -27,6 +31,9 @@ internal static class Program
         else key.DeleteValue(StartupName, false);
     }
 
+    internal static Icon AppIcon { get; } =
+        Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application;
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -36,15 +43,9 @@ internal static class Program
             return;
         }
 
-        if (args is ["--diagnostico", var report])
+        if (args is ["--diagnostics", var report])
         {
-            using var devices = new MMDeviceEnumerator();
-            File.WriteAllLines(report, [
-                .. AudioDevices.Read(devices, DataFlow.Capture).Select(d => $"Entrada: {d.Name} | {d.State}"),
-                .. AudioDevices.Read(devices, DataFlow.Render).Select(d => $"Salida: {d.Name} | {d.State}"),
-                $"Salida predeterminada: {AudioDevices.DefaultOutput(devices)?.Name ?? "(ninguna)"}",
-                $"Inicio automático: {StartsAtLogin}"
-            ]);
+            WriteDiagnostics(report);
             return;
         }
 
@@ -53,7 +54,7 @@ internal static class Program
         if (!first)
         {
             if (args is not ["--tray"])
-                MessageBox.Show("Channel Mixer ya está activo. Ábrelo desde su icono en la bandeja.",
+                MessageBox.Show("Channel Mixer is already running. Open it from its icon in the system tray.",
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -64,6 +65,23 @@ internal static class Program
         if (args is ["--tray"]) _ = window.Handle;
         else window.Show();
         Application.Run(context);
+    }
+
+    private static void WriteDiagnostics(string report)
+    {
+        using var devices = new MMDeviceEnumerator();
+        var phones = DeviceInformation.FindAllAsync(AudioPlaybackConnection.GetDeviceSelector())
+            .AsTask().GetAwaiter().GetResult();
+        File.WriteAllLines(report, [
+            $"Channel Mixer {Version}",
+            .. AudioDevices.Read(devices, DataFlow.Capture).Select(d => $"Line input: {d.Name} | {d.State}"),
+            .. AudioDevices.Read(devices, DataFlow.Render).Select(d => $"Output: {d.Name} | {d.State}"),
+            $"Default output: {AudioDevices.DefaultOutput(devices)?.Name ?? "(none)"}",
+            $"Bluetooth A2DP Sink available: {Windows.Foundation.Metadata.ApiInformation.IsTypePresent("Windows.Media.Audio.AudioPlaybackConnection")}",
+            $"Paired phones that can stream audio: {phones.Count}",
+            .. phones.Select(p => $"Phone: {p.Name}"),
+            $"Start with Windows: {StartsAtLogin}"
+        ]);
     }
 }
 
@@ -87,6 +105,7 @@ internal static class AudioDevices
             {
                 try
                 {
+                    // Only line-level capture endpoints (form factor 2), so microphones are never picked.
                     if (flow == DataFlow.Capture && device.Properties[FormFactor]?.Value is not 2u and not 2)
                         continue;
 
