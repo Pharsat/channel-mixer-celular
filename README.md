@@ -114,6 +114,7 @@ Closing the window keeps the app in the tray. From the tray icon you can open it
 |---|---|
 | The phone does not appear under **Paired phones** | Pair it first (**Pair a phone…**). Only paired phones that can send audio are listed. |
 | *"Out of range or phone Bluetooth is off"* | Turn on Bluetooth on the phone and bring it closer. The app retries every 15 seconds, or click **Connect now**. |
+| The phone shows as **Connected** but you hear nothing | Click **Connect now** to rebuild the Bluetooth link. Since 2.0.1 this happens automatically after the phone comes back into range. |
 | Bluetooth audio stutters | Move the phone closer to the PC. 2.4 GHz Wi-Fi and USB 3 devices near the Bluetooth adapter can cause interference. |
 | *"Waiting for the cable on Line In"* even though it is plugged in | Make sure the jack is in the blue port (Line In) and that the Realtek console assigns that port to **Line In**. |
 | *"Line In is disabled"* | Open **Windows sound settings → More sound settings → Recording**, right-click *Line In* and choose **Enable**. |
@@ -126,6 +127,7 @@ Closing the window keeps the app in the tray. From the tray icon you can open it
 - **Bluetooth:** Channel Mixer uses the native Windows API [`AudioPlaybackConnection`](https://learn.microsoft.com/uwp/api/windows.media.audio.audioplaybackconnection) (Windows 10 2004+). It turns the PC into an A2DP Sink for each enabled phone. A `DeviceWatcher` tracks paired phones, and the app retries `OpenAsync` every 15 seconds while a phone is enabled but not connected. Windows plays the received stream on the default output.
 - **Cable:** the app uses **WASAPI** through [NAudio](https://github.com/naudio/NAudio) to capture the line input in shared mode and play it on the chosen output with a small buffer. Every 750 ms it checks the endpoint state (*Active*, *Unplugged* or *Disabled*). It only lists line-level inputs, so microphones are never picked.
 - **Volume:** the slider sets the volume of only the phone audio sessions. The cable audio plays in the app's own session, and the Bluetooth audio in the Windows *"… A2DP SNK"* session. Your PC apps are not affected.
+- A small rolling log of Bluetooth connection events is written to `%LOCALAPPDATA%\ChannelMixer\channelmixer.log`.
 - Automatic startup is registered under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` and preferences under `HKCU\Software\ChannelMixerCelular`. No administrator rights required.
 
 ### Project structure
@@ -143,9 +145,14 @@ assets/               App icon (.ico) and README image
 
 1. Untick **Start with Windows**, or delete the `ChannelMixerCelular` value under `HKCU\...\Run`.
 2. Exit from the tray icon and delete the program folder.
-3. Optional: delete the `HKCU\Software\ChannelMixerCelular` key.
+3. Optional: delete the `HKCU\Software\ChannelMixerCelular` key and the `%LOCALAPPDATA%\ChannelMixer` log folder.
 
 ## Changelog
+
+### 2.0.1
+- Fix: after the phone went out of range (or Bluetooth was turned off) and came back, it showed **Connected** but no audio played. The app now rebuilds the Bluetooth link a few seconds after any reconnection.
+- **Connect now** on a connected phone rebuilds its link, as a manual fix.
+- Connection events are logged to `%LOCALAPPDATA%\ChannelMixer\channelmixer.log` for troubleshooting.
 
 ### 2.0.0
 - New: **Bluetooth mode**. Receive your phone's audio wirelessly (A2DP Sink) with auto-connect and notifications.

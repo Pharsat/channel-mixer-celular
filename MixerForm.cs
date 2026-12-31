@@ -330,9 +330,11 @@ internal sealed class MixerForm : Form
     private void AddPhone(string id, string name)
     {
         if (links.ContainsKey(id)) return;
-        var link = new PhoneLink(id, name);
+        // A phone that reappears after startup (e.g. Bluetooth was turned off) needs the post-reconnect refresh.
+        var link = new PhoneLink(id, name) { Recovering = enumerated };
         link.Changed += changed => OnUi(() => OnPhoneChanged(changed));
         links[id] = link;
+        Program.Log($"{name}: found{(enumerated ? " (reappeared)" : "")}");
         bool enabled = !LoadDisabled().Contains(id);
         updating = true;
         try { phones.Items.Add(link, enabled); }
@@ -344,6 +346,7 @@ internal sealed class MixerForm : Form
     private void RemovePhone(string id)
     {
         if (!links.Remove(id, out var link)) return;
+        Program.Log($"{link.Name}: removed");
         phones.Items.Remove(link);
         link.Dispose();
         UpdatePhoneStatus();
@@ -357,18 +360,39 @@ internal sealed class MixerForm : Form
 
     private void ConnectPhones(bool force)
     {
+        if (force)
+        {
+            // "Connect now" on a connected phone rebuilds its link, which restores silent connections.
+            var connected = links.Values.Where(l => l.Connected).ToArray();
+            foreach (var link in connected) _ = link.RefreshAsync();
+            if (connected.Length > 0) return;
+        }
         // Only one phone streams at a time; each link backs off between attempts on its own.
-        if (links.Values.Any(l => l.Connected)) return;
+        if (links.Values.Any(l => l.Connected || l.Refreshing)) return;
         foreach (var link in links.Values.Where(l => l.Enabled).ToArray())
             _ = link.ConnectAsync(force);
     }
+
+    private const int RefreshDelayMilliseconds = 6000;
+    private readonly HashSet<string> refreshScheduled = [];
 
     private void OnPhoneChanged(PhoneLink link)
     {
         if (!links.ContainsKey(link.Id)) return;
         if (link.Connected && announced.Add(link.Id))
             tray.ShowBalloonTip(3000, Program.Title, $"{link.Name} connected. Its audio is mixed with your PC audio.", ToolTipIcon.Info);
-        else if (!link.Connected) announced.Remove(link.Id);
+        else if (!link.Connected && !link.Refreshing) announced.Remove(link.Id);
+
+        // After the phone comes back from a drop, rebuild the link once it has settled so audio really flows.
+        if (link.Connected && link.Recovering && refreshScheduled.Add(link.Id))
+        {
+            Program.Log($"{link.Name}: reconnected after a drop, refreshing in {RefreshDelayMilliseconds / 1000} s");
+            Task.Delay(RefreshDelayMilliseconds).ContinueWith(_ => OnUi(() =>
+            {
+                refreshScheduled.Remove(link.Id);
+                if (links.ContainsKey(link.Id) && link.Recovering) _ = link.RefreshAsync();
+            }));
+        }
         RefreshPhoneList();
         ApplyVolume();
         UpdatePhoneStatus();

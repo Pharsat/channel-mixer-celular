@@ -34,6 +34,28 @@ internal static class Program
     internal static Icon AppIcon { get; } =
         Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application;
 
+    internal static string LogPath { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChannelMixer", "channelmixer.log");
+    private static readonly Lock logLock = new();
+
+    /// <summary>Appends a line to a small rolling log used to diagnose connection problems.</summary>
+    internal static void Log(string message)
+    {
+        try
+        {
+            lock (logLock)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
+                var file = new FileInfo(LogPath);
+                if (file.Exists && file.Length > 512 * 1024)
+                    File.Move(LogPath, LogPath + ".old", overwrite: true);
+                File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -61,6 +83,7 @@ internal static class Program
 
         using var window = new MixerForm();
         using var context = new ApplicationContext();
+        Log($"Channel Mixer {Version} started");
         window.FormClosed += (_, _) => context.ExitThread();
         if (args is ["--tray"]) _ = window.Handle;
         else window.Show();

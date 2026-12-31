@@ -10,12 +10,20 @@ internal sealed class PhoneLink : IDisposable
     private bool opening;
     private long retryAfter;
     private bool disposed;
+    private bool wasConnected;
 
     internal string Id { get; }
     internal string Name { get; set; }
     internal bool Enabled => connection is not null;
     internal bool Connected => connection?.State == AudioPlaybackConnectionState.Opened;
     internal string Status { get; private set; } = "Off";
+
+    /// <summary>
+    /// Set after the link dropped or the phone reappeared. A connection reopened right after the phone
+    /// comes back can report Opened while no audio flows, so it gets refreshed once it settles.
+    /// </summary>
+    internal bool Recovering { get; set; }
+    internal bool Refreshing { get; private set; }
     internal event Action<PhoneLink>? Changed;
 
     internal PhoneLink(string id, string name)
@@ -38,7 +46,15 @@ internal sealed class PhoneLink : IDisposable
         connection = created;
         created.StateChanged += (_, _) =>
         {
-            if (!Connected) retryAfter = Environment.TickCount64 + RetryMilliseconds;
+            if (created != connection) return;
+            if (Connected) wasConnected = true;
+            else
+            {
+                if (wasConnected) Recovering = true;
+                wasConnected = false;
+                retryAfter = Environment.TickCount64 + RetryMilliseconds;
+            }
+            Program.Log($"{Name}: state {created.State}{(Recovering ? " (recovering)" : "")}");
             SetStatus(Connected ? "Connected" : "Waiting for the phone");
         };
         try
@@ -49,8 +65,34 @@ internal sealed class PhoneLink : IDisposable
         }
         catch (Exception e)
         {
+            Program.Log($"{Name}: start failed: {e.Message}");
             Disable();
             SetStatus($"Error: {e.Message}");
+        }
+    }
+
+    /// <summary>Replaces the connection with a fresh one and reopens it.</summary>
+    internal async Task RefreshAsync()
+    {
+        if (disposed || Refreshing) return;
+        Program.Log($"{Name}: refreshing connection");
+        Refreshing = true;
+        try
+        {
+            Recovering = false;
+            wasConnected = false;
+            var previous = connection;
+            connection = null;
+            previous?.Dispose();
+            await Task.Delay(1000);
+            if (disposed) return;
+            await EnableAsync();
+            if (Enabled) await ConnectAsync(force: true);
+        }
+        finally
+        {
+            Refreshing = false;
+            if (!disposed) Changed?.Invoke(this);
         }
     }
 
@@ -66,6 +108,8 @@ internal sealed class PhoneLink : IDisposable
         {
             var result = await current.OpenAsync();
             if (disposed || current != connection) return;
+            Program.Log($"{Name}: open {result.Status}{(Recovering ? " (recovering)" : "")}");
+            if (result.Status == AudioPlaybackConnectionOpenResultStatus.Success) wasConnected = true;
             SetStatus(result.Status switch
             {
                 AudioPlaybackConnectionOpenResultStatus.Success => "Connected",
@@ -76,6 +120,7 @@ internal sealed class PhoneLink : IDisposable
         }
         catch (Exception e)
         {
+            Program.Log($"{Name}: open failed: {e.Message}");
             SetStatus($"Couldn't connect: {e.Message}");
         }
         finally
